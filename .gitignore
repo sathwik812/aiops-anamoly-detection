@@ -1,0 +1,59 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Environment secrets — NEVER commit
+.env
+
+# ML artifacts — too large for git, stored in S3
+models/
+data/raw/
+data/processed/
+data/inference/
+
+# Generated reports — reproducible, not source
+reports/*.html
+reports/*.json
+
+# MLflow local runs
+mlruns/
+mlartifacts/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# CDK
+cdk.out/
+cdk.context.json
+
+# Coverage
+.coverage
+coverage.xml
+htmlcov/
+
+# Pytest
+.pytest_cache/
+
+# Internal review and improvement docs — not for public repo
+SENIOR_INTERVIEWER_REVIEW.md
+DIRECTORY_STRUCTURE_COMPARISON.md
+QUICK_ACTION_ITEMS.md
+EXECUTIVE_SUMMARY.md
