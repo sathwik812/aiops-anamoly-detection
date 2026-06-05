@@ -1,0 +1,261 @@
+{
+  "Comment": "AIOps Anomaly Detection Training Pipeline — 6-step MLOps workflow with conditional routing",
+  "StartAt": "DataValidation",
+  "States": {
+    "DataValidation": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${DataValidationFunctionArn}",
+        "Payload.$": "$"
+      },
+      "ResultPath": "$.validation",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "NotifyFailure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "FeatureEngineering"
+    },
+    "FeatureEngineering": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sagemaker:createProcessingJob.sync",
+      "Parameters": {
+        "ProcessingJobName.$": "States.Format('feature-eng-{}', $$.Execution.Name)",
+        "ProcessingResources": {
+          "ClusterConfig": {
+            "InstanceCount": 1,
+            "InstanceType": "${ProcessingInstanceType}",
+            "VolumeSizeInGB": 20
+          }
+        },
+        "AppSpecification": {
+          "ImageUri": "${EcrImageUri}",
+          "ContainerEntrypoint": ["python", "src/data/prepare_dataset.py"]
+        },
+        "ProcessingInputs": [
+          {
+            "InputName": "raw-data",
+            "S3Input": {
+              "S3Uri.$": "States.Format('s3://{}/data/raw/', $.bucket_name)",
+              "LocalPath": "/opt/ml/processing/input",
+              "S3DataType": "S3Prefix",
+              "S3InputMode": "File"
+            }
+          }
+        ],
+        "ProcessingOutputs": [
+          {
+            "OutputName": "processed-data",
+            "S3Output": {
+              "S3Uri.$": "States.Format('s3://{}/data/processed/', $.bucket_name)",
+              "LocalPath": "/opt/ml/processing/output",
+              "S3DataUploadMode": "EndOfJob"
+            }
+          }
+        ],
+        "RoleArn": "${SageMakerRoleArn}"
+      },
+      "ResultPath": "$.feature_engineering",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "NotifyFailure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "ModelTraining"
+    },
+    "ModelTraining": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sagemaker:createTrainingJob.sync",
+      "Parameters": {
+        "TrainingJobName.$": "States.Format('aiops-training-{}', $$.Execution.Name)",
+        "AlgorithmSpecification": {
+          "TrainingImage": "${EcrImageUri}",
+          "TrainingInputMode": "File"
+        },
+        "InputDataConfig": [
+          {
+            "ChannelName": "train",
+            "DataSource": {
+              "S3DataSource": {
+                "S3DataType": "S3Prefix",
+                "S3Uri.$": "States.Format('s3://{}/data/processed/', $.bucket_name)",
+                "S3DataDistributionType": "FullyReplicated"
+              }
+            }
+          }
+        ],
+        "OutputDataConfig": {
+          "S3OutputPath.$": "States.Format('s3://{}/artifacts/models/', $.artifacts_bucket)"
+        },
+        "ResourceConfig": {
+          "InstanceType": "${TrainingInstanceType}",
+          "InstanceCount": 1,
+          "VolumeSizeInGB": 30
+        },
+        "EnableManagedSpotTraining": true,
+        "CheckpointConfig": {
+          "S3Uri.$": "States.Format('s3://{}/artifacts/checkpoints/', $.artifacts_bucket)"
+        },
+        "StoppingCondition": {
+          "MaxRuntimeInSeconds": 3600,
+          "MaxWaitTimeInSeconds": 7200
+        },
+        "RoleArn": "${SageMakerRoleArn}"
+      },
+      "ResultPath": "$.training",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "NotifyFailure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "ModelEvaluation"
+    },
+    "ModelEvaluation": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sagemaker:createProcessingJob.sync",
+      "Parameters": {
+        "ProcessingJobName.$": "States.Format('evaluation-{}', $$.Execution.Name)",
+        "ProcessingResources": {
+          "ClusterConfig": {
+            "InstanceCount": 1,
+            "InstanceType": "${ProcessingInstanceType}",
+            "VolumeSizeInGB": 10
+          }
+        },
+        "AppSpecification": {
+          "ImageUri": "${EcrImageUri}",
+          "ContainerEntrypoint": ["python", "src/training/evaluate.py"]
+        },
+        "ProcessingInputs": [
+          {
+            "InputName": "model",
+            "S3Input": {
+              "S3Uri.$": "$.training.ModelArtifacts.S3ModelArtifacts",
+              "LocalPath": "/opt/ml/processing/model",
+              "S3DataType": "S3Prefix",
+              "S3InputMode": "File"
+            }
+          },
+          {
+            "InputName": "test-data",
+            "S3Input": {
+              "S3Uri.$": "States.Format('s3://{}/data/processed/test.csv', $.bucket_name)",
+              "LocalPath": "/opt/ml/processing/test",
+              "S3DataType": "S3Object",
+              "S3InputMode": "File"
+            }
+          }
+        ],
+        "ProcessingOutputs": [
+          {
+            "OutputName": "evaluation",
+            "S3Output": {
+              "S3Uri.$": "States.Format('s3://{}/artifacts/evaluation/', $.artifacts_bucket)",
+              "LocalPath": "/opt/ml/processing/evaluation",
+              "S3DataUploadMode": "EndOfJob"
+            }
+          }
+        ],
+        "RoleArn": "${SageMakerRoleArn}"
+      },
+      "ResultPath": "$.evaluation",
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "NotifyFailure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "CheckMetrics"
+    },
+    "CheckMetrics": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${MetricsCheckFunctionArn}",
+        "Payload": {
+          "evaluation_output.$": "$.evaluation",
+          "artifacts_bucket.$": "$.artifacts_bucket",
+          "f1_threshold": 0.80
+        }
+      },
+      "ResultPath": "$.metrics_check",
+      "Next": "MetricsGate"
+    },
+    "MetricsGate": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.metrics_check.Payload.passed",
+          "BooleanEquals": true,
+          "Next": "RegisterModel"
+        }
+      ],
+      "Default": "NotifyFailure"
+    },
+    "RegisterModel": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sagemaker:createModelPackage",
+      "Parameters": {
+        "ModelPackageGroupName": "aiops-anomaly-detector",
+        "ModelPackageDescription.$": "States.Format('AIOps model — execution {}', $$.Execution.Name)",
+        "InferenceSpecification": {
+          "Containers": [
+            {
+              "Image": "${EcrImageUri}",
+              "ModelDataUrl.$": "$.training.ModelArtifacts.S3ModelArtifacts"
+            }
+          ],
+          "SupportedContentTypes": ["text/csv"],
+          "SupportedResponseMIMETypes": ["application/json"]
+        },
+        "ModelApprovalStatus": "PendingManualApproval",
+        "ModelMetrics": {
+          "ModelQuality": {
+            "Statistics": {
+              "ContentType": "application/json",
+              "S3Uri.$": "States.Format('s3://{}/artifacts/evaluation/metrics.json', $.artifacts_bucket)"
+            }
+          }
+        }
+      },
+      "ResultPath": "$.registration",
+      "Next": "PipelineSuccess"
+    },
+    "PipelineSuccess": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${SnsTopicArn}",
+        "Message.$": "States.Format('✅ AIOps pipeline complete. Model registered. Execution: {}', $$.Execution.Name)",
+        "Subject": "AIOps Pipeline — Success"
+      },
+      "End": true
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${SnsTopicArn}",
+        "Message.$": "States.Format('❌ AIOps pipeline failed. Execution: {}. Error: {}', $$.Execution.Name, $.error)",
+        "Subject": "AIOps Pipeline — Failure"
+      },
+      "End": true
+    }
+  }
+}
